@@ -37,8 +37,9 @@ CLUB_NAME = os.getenv("CLUB_NAME", "MRFC Academy")          # exact in-game club
 CLUB_LANGUAGE = os.getenv("CLUB_LANGUAGE", "English only")
 CLUB_REGION = os.getenv("CLUB_REGION", "Southern Asia 1")   # matchmaking region
 CLUB_EXTRA = os.getenv("CLUB_EXTRA", "").strip()            # optional extra line for /club (e.g. platform note)
-# Who gets pinged when a session is created. Default: @everyone. Set SESSION_PING_ROLE_ID to ping one role
-# instead, or SESSION_PING_ROLE_ID=none to turn the ping off.
+# Who gets pinged when a session is created: the role named SESSION_PING_ROLE_NAME (default "Football Club").
+# SESSION_PING_ROLE_ID overrides the name lookup; SESSION_PING_ROLE_ID=none turns the ping off.
+SESSION_PING_ROLE_NAME = os.getenv("SESSION_PING_ROLE_NAME", "Football Club").strip()
 _ping_raw = os.getenv("SESSION_PING_ROLE_ID", "").strip().lower()
 SESSION_PING_OFF = _ping_raw in ("none", "off", "0")
 SESSION_PING_ROLE_ID = int(_ping_raw) if _ping_raw.isdigit() and not SESSION_PING_OFF else 0
@@ -382,17 +383,24 @@ async def create(
     )
     session = db.get_session(sid)
     embed, file = await build_message(session)
-    if SESSION_PING_OFF:
-        ping_text, allowed = None, discord.AllowedMentions.none()
-    else:
-        target = f"<@&{SESSION_PING_ROLE_ID}>" if SESSION_PING_ROLE_ID else "@everyone"
+    role_id = 0
+    if not SESSION_PING_OFF:
+        if SESSION_PING_ROLE_ID:
+            role_id = SESSION_PING_ROLE_ID
+        else:
+            role = discord.utils.get(interaction.guild.roles, name=SESSION_PING_ROLE_NAME)
+            if role:
+                role_id = role.id
+            else:
+                log.warning("Role %r not found in guild %s - no session ping sent", SESSION_PING_ROLE_NAME, interaction.guild_id)
+    if role_id:
         ping_text = (
-            f"📣 {target} A new session has been set up by {interaction.user.mention}: "
+            f"📣 <@&{role_id}> A new session has been set up by {interaction.user.mention}: "
             f"**{session['title']}** on <t:{ts}:F> (<t:{ts}:R>). Pick your position below!"
         )
-        allowed = discord.AllowedMentions(
-            everyone=not SESSION_PING_ROLE_ID, roles=bool(SESSION_PING_ROLE_ID), users=False
-        )
+        allowed = discord.AllowedMentions(everyone=False, roles=[discord.Object(id=role_id)], users=False)
+    else:
+        ping_text, allowed = None, discord.AllowedMentions.none()
     msg = await interaction.followup.send(
         content=ping_text, embed=embed, file=file, view=SessionView(sid), wait=True,
         allowed_mentions=allowed,
