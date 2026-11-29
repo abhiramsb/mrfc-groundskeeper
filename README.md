@@ -13,6 +13,7 @@ their avatars and sends reminders before kickoff.
 | `DISCORD_TOKEN` | bot token (required) |
 | `CAPTAIN_ROLE_ID` | optional: ID of the **MRFC Captain** role. When set, only this role (and server managers) can create, edit, cancel and kick |
 | `SESSIONS_CHANNEL_ID` | optional: ID of `#mrfc-sessions`. When set, `/game create` only works there |
+| `SESSION_PING_ROLE_ID` | optional: new sessions ping `@everyone` by default. Set a role ID to ping that role instead, or `none` to turn the ping off |
 | `CLUB_NAME` | optional: in-game club name shown by `/club`, default `MRFC Academy` |
 | `CLUB_LANGUAGE` | optional: language shown by `/club`, default `English only` |
 | `CLUB_REGION` | optional: matchmaking region shown by `/club`, default `Southern Asia 1` |

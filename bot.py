@@ -37,6 +37,11 @@ CLUB_NAME = os.getenv("CLUB_NAME", "MRFC Academy")          # exact in-game club
 CLUB_LANGUAGE = os.getenv("CLUB_LANGUAGE", "English only")
 CLUB_REGION = os.getenv("CLUB_REGION", "Southern Asia 1")   # matchmaking region
 CLUB_EXTRA = os.getenv("CLUB_EXTRA", "").strip()            # optional extra line for /club (e.g. platform note)
+# Who gets pinged when a session is created. Default: @everyone. Set SESSION_PING_ROLE_ID to ping one role
+# instead, or SESSION_PING_ROLE_ID=none to turn the ping off.
+_ping_raw = os.getenv("SESSION_PING_ROLE_ID", "").strip().lower()
+SESSION_PING_OFF = _ping_raw in ("none", "off", "0")
+SESSION_PING_ROLE_ID = int(_ping_raw) if _ping_raw.isdigit() and not SESSION_PING_OFF else 0
 CLOSE_AFTER_HOURS = 3
 REMIND_LABELS = {
     "channel": "ping in channel",
@@ -377,7 +382,21 @@ async def create(
     )
     session = db.get_session(sid)
     embed, file = await build_message(session)
-    msg = await interaction.followup.send(embed=embed, file=file, view=SessionView(sid), wait=True)
+    if SESSION_PING_OFF:
+        ping_text, allowed = None, discord.AllowedMentions.none()
+    else:
+        target = f"<@&{SESSION_PING_ROLE_ID}>" if SESSION_PING_ROLE_ID else "@everyone"
+        ping_text = (
+            f"📣 {target} A new session has been set up by {interaction.user.mention}: "
+            f"**{session['title']}** on <t:{ts}:F> (<t:{ts}:R>). Pick your position below!"
+        )
+        allowed = discord.AllowedMentions(
+            everyone=not SESSION_PING_ROLE_ID, roles=bool(SESSION_PING_ROLE_ID), users=False
+        )
+    msg = await interaction.followup.send(
+        content=ping_text, embed=embed, file=file, view=SessionView(sid), wait=True,
+        allowed_mentions=allowed,
+    )
     db.set_message(sid, msg.id)
     if not (timezone or db.get_tz(interaction.user.id)):
         await interaction.followup.send(
@@ -582,7 +601,7 @@ async def club_cmd(interaction: discord.Interaction):
     if CLUB_EXTRA:
         embed.add_field(name="Note", value=CLUB_EXTRA[:1000], inline=False)
     embed.set_footer(text="Menu names can differ slightly between game updates.")
-    await interaction.response.send_message(embed=embed, ephemeral=True)
+    await interaction.response.send_message(embed=embed)  # public: visible to everyone in the channel
 
 
 bot.tree.add_command(session_group)
