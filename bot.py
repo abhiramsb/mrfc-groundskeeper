@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import io
 import logging
 import os
 import time as _time
@@ -11,15 +9,13 @@ from datetime import datetime
 from typing import Optional
 from zoneinfo import ZoneInfo, available_timezones
 
-import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import tasks
 from dotenv import load_dotenv
 
 from db import DB
-from formations import FORMATIONS, slot_map, slots_for
-from render import render_pitch
+from formations import FORMATIONS
 from timeparse import to_timestamp
 
 load_dotenv()
@@ -54,52 +50,28 @@ REMIND_LABELS = {
 db = DB(DB_PATH)
 ALL_TZ = sorted(available_timezones())
 
-_avatar_cache: dict[str, bytes] = {}
-_http: aiohttp.ClientSession | None = None
-
-
-async def fetch_avatar(url: str | None) -> bytes | None:
-    """Download (and cache) an avatar image; never raises."""
-    global _http
-    if not url:
-        return None
-    if url in _avatar_cache:
-        return _avatar_cache[url]
-    try:
-        if _http is None:
-            _http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5))
-        async with _http.get(url) as resp:
-            if resp.status != 200:
-                return None
-            data = await resp.read()
-        if len(_avatar_cache) > 500:
-            _avatar_cache.clear()
-        _avatar_cache[url] = data
-        return data
-    except Exception:
-        log.warning("avatar fetch failed for %s", url)
-        return None
-
-
-def avatar_url_for(user: discord.abc.User) -> str:
-    return user.display_avatar.replace(size=128, format="png").url
-
 
 # --------------------------------------------------------------------------
 # Message rendering
 # --------------------------------------------------------------------------
-async def build_message(session) -> tuple[discord.Embed, discord.File]:
+STATUS_LABEL = {"yes": "Yes", "maybe": "Maybe", "no": "No"}
+
+
+def _roll(rows, limit: int = 40) -> str:
+    """Names for one roll-call column (Discord caps a field at 1024 chars)."""
+    names = [discord.utils.escape_markdown(r["name"]) for r in rows]
+    text = "\n".join(f"• {n}" for n in names[:limit])
+    if len(names) > limit:
+        text += f"\n…and {len(names) - limit} more"
+    return text or "—"
+
+
+def build_message(session) -> discord.Embed:
     sid = session["id"]
     rsvps = db.rsvps(sid)
-    players = [r for r in rsvps if r["status"] == "in"]
-    avatars = await asyncio.gather(*(fetch_avatar(r["avatar_url"]) for r in players))
-    taken = {r["slot"]: r["name"] for r in players}
-    taken_img = {r["slot"]: (r["name"], av) for r, av in zip(players, avatars)}
-    subs = [r["name"] for r in rsvps if r["status"] == "sub"]
-    outs = [r["name"] for r in rsvps if r["status"] == "out"]
-
-    png = await asyncio.to_thread(render_pitch, session["formation"], taken_img)
-    file = discord.File(io.BytesIO(png), filename=f"session{sid}.png")
+    yes = [r for r in rsvps if r["status"] == "yes"]
+    maybe = [r for r in rsvps if r["status"] == "maybe"]
+    no = [r for r in rsvps if r["status"] == "no"]
 
     status = session["status"]
     color = {"open": 0x2ECC71, "closed": 0x95A5A6, "cancelled": 0xE74C3C}[status]
@@ -113,91 +85,48 @@ async def build_message(session) -> tuple[discord.Embed, discord.File]:
 
     ts = session["start_ts"]
     embed = discord.Embed(title=title, color=color)
-    embed.description = (
-        f"🗓️ <t:{ts}:F>\n⏳ <t:{ts}:R>\n"
-        f"📋 Formation **{session['formation']}** · Host <@{session['creator_id']}>\n"
-        f"🔔 Reminder {REMIND_MINUTES} min before: {REMIND_LABELS.get(session['remind_mode'], 'ping in channel')}"
-    )
-    lineup = []
-    for s in slots_for(session["formation"]):
-        who = taken.get(s.key)
-        lineup.append(f"`{s.label:<3}` {who if who else '—'}")
-    half = 6
-    embed.add_field(name="Lineup", value="\n".join(lineup[:half]), inline=True)
-    embed.add_field(name="​", value="\n".join(lineup[half:]), inline=True)
-    embed.add_field(name=f"🪑 Bench / Flex ({len(subs)})", value=", ".join(subs) or "—", inline=False)
-    embed.add_field(name=f"🚫 Can't make it ({len(outs)})", value=", ".join(outs) or "—", inline=False)
-    embed.set_image(url=f"attachment://{file.filename}")
-    embed.set_footer(text=f"Session #{sid} · pick a position below to RSVP")
-    return embed, file
+    lines = [f"🗓️ <t:{ts}:F>", f"⏳ <t:{ts}:R>"]
+    info = f"Host <@{session['creator_id']}>"
+    if session["formation"]:
+        info = f"📋 Formation **{session['formation']}** · " + info
+    else:
+        info = "👤 " + info
+    lines.append(info)
+    lines.append(f"🔔 Reminder {REMIND_MINUTES} min before: {REMIND_LABELS.get(session['remind_mode'], 'ping in channel')}")
+    lines.append(f"\n**✅ {len(yes)} Yes  ·  ❓ {len(maybe)} Maybe  ·  ❌ {len(no)} No**")
+    embed.description = "\n".join(lines)
+    embed.add_field(name=f"✅ Yes ({len(yes)})", value=_roll(yes), inline=True)
+    embed.add_field(name=f"❓ Maybe ({len(maybe)})", value=_roll(maybe), inline=True)
+    embed.add_field(name=f"❌ No ({len(no)})", value=_roll(no), inline=True)
+    embed.set_footer(text=f"Session #{sid} · tap Yes, Maybe or No below to RSVP")
+    return embed
 
 
 async def refresh_message(client: discord.Client, session_id: int, *, interaction: discord.Interaction | None = None):
     session = db.get_session(session_id)
-    embed, file = await build_message(session)
+    embed = build_message(session)
     view = SessionView(session_id) if session["status"] == "open" else None
+    # attachments=[] also strips the old pitch image from messages posted before this change
     if interaction is not None:
-        await interaction.edit_original_response(embed=embed, attachments=[file], view=view)
+        await interaction.edit_original_response(embed=embed, attachments=[], view=view)
         return
     channel = client.get_channel(session["channel_id"]) or await client.fetch_channel(session["channel_id"])
     msg = channel.get_partial_message(session["message_id"])
-    await msg.edit(embed=embed, attachments=[file], view=view)
+    await msg.edit(embed=embed, attachments=[], view=view)
 
 
 # --------------------------------------------------------------------------
 # RSVP UI (persistent: custom_ids carry the session id, so buttons keep
 # working after a bot restart)
 # --------------------------------------------------------------------------
-class PositionSelect(discord.ui.Select):
-    def __init__(self, session_id: int):
-        session = db.get_session(session_id)
-        taken = {r["slot"]: r["name"] for r in db.rsvps(session_id) if r["status"] == "in"}
-        options = []
-        for s in slots_for(session["formation"]):
-            who = taken.get(s.key)
-            options.append(
-                discord.SelectOption(
-                    label=f"{s.label} ({s.key})" if s.key != s.label else s.label,
-                    value=s.key,
-                    description=f"Taken: {who}"[:100] if who else "Open",
-                    emoji="🟡" if who else "🟢",
-                )
-            )
-        super().__init__(
-            custom_id=f"pc:{session_id}:pos",
-            placeholder="Pick your position…",
-            min_values=1,
-            max_values=1,
-            options=options,
-        )
-        self.session_id = session_id
-
-    async def callback(self, interaction: discord.Interaction):
-        session = db.get_session(self.session_id)
-        if not session or session["status"] != "open":
-            return await interaction.response.send_message("This session is closed.", ephemeral=True)
-        slot = self.values[0]
-        holder = db.claim_slot(
-            self.session_id, interaction.user.id, interaction.user.display_name, slot,
-            avatar_url_for(interaction.user),
-        )
-        await interaction.response.defer()
-        await refresh_message(interaction.client, self.session_id, interaction=interaction)
-        if holder:  # refresh also resets the dropdown and updates the "Taken" labels
-            await interaction.followup.send(
-                f"**{slot}** is already taken by {holder}. Pick another position or join the bench.",
-                ephemeral=True,
-            )
-
-
 class SessionView(discord.ui.View):
     def __init__(self, session_id: int):
         super().__init__(timeout=None)
         self.session_id = session_id
-        self.add_item(PositionSelect(session_id))
         for label, style, key, emoji in (
-            ("Bench / Flex", discord.ButtonStyle.primary, "sub", "🪑"),
-            ("Can't make it", discord.ButtonStyle.danger, "out", "🚫"),
+            ("Yes", discord.ButtonStyle.success, "yes", "✅"),
+            ("Maybe", discord.ButtonStyle.primary, "maybe", "❓"),
+            ("No", discord.ButtonStyle.danger, "no", "❌"),
             ("Clear my RSVP", discord.ButtonStyle.secondary, "clear", "↩️"),
         ):
             self.add_item(self._button(label, style, key, emoji))
@@ -250,6 +179,13 @@ class ProClubsBot(discord.Client):
         if not DEV_GUILD_ID and not getattr(self, "_purged", False):
             self._purged = True
             await self._purge_guild_commands()
+        # old open sessions still show the position dropdown: swap in the Yes/Maybe/No buttons
+        for s in db.open_sessions():
+            if s["message_id"]:
+                try:
+                    await refresh_message(self, s["id"])
+                except Exception:
+                    log.warning("could not refresh session %s on startup", s["id"])
 
     async def _purge_guild_commands(self):
         """Remove leftover server-specific commands (from an earlier DEV_GUILD_ID run)
@@ -270,7 +206,7 @@ class ProClubsBot(discord.Client):
             try:
                 if not s["reminded"] and 0 < s["start_ts"] - now <= REMIND_MINUTES * 60:
                     db.mark_reminded(s["id"])
-                    people = [r for r in db.rsvps(s["id"]) if r["status"] in ("in", "sub")]
+                    people = [r for r in db.rsvps(s["id"]) if r["status"] in ("yes", "maybe")]
                     if people and s["remind_mode"] != "none":
                         await self.send_reminders(s, people)
                 if now > s["start_ts"] + CLOSE_AFTER_HOURS * 3600:
@@ -285,14 +221,13 @@ class ProClubsBot(discord.Client):
         mode = s["remind_mode"]
         ts = s["start_ts"]
         link = f"https://discord.com/channels/{s['guild_id']}/{s['channel_id']}/{s['message_id']}"
-        smap = slot_map(s["formation"])
         failed = []
         if mode in ("dm", "both"):
             for r in people:
-                pos = smap[r["slot"]].label if r["status"] == "in" and r["slot"] in smap else "Bench / Flex"
+                rsvp = STATUS_LABEL.get(r["status"], r["status"])
                 try:
                     dm = await self.create_dm(discord.Object(id=r["user_id"]))
-                    await dm.send(f"⏰ **{s['title']}** kicks off <t:{ts}:R>!\nYour spot: **{pos}**\n{link}")
+                    await dm.send(f"⏰ **{s['title']}** kicks off <t:{ts}:R>!\nYour RSVP: **{rsvp}**\n{link}")
                 except (discord.Forbidden, discord.HTTPException):
                     failed.append(r)  # DMs closed or user unreachable
         # who gets an @ping in the channel: everyone for channel/both, only failed DMs for dm mode
@@ -333,9 +268,9 @@ async def session_autocomplete(interaction: discord.Interaction, current: str):
 
 @session_group.command(name="create", description="Schedule a Pro Clubs session")
 @app_commands.describe(
-    formation="Starting formation",
     date="YYYY-MM-DD, DD/MM, today, tomorrow, or a weekday (fri)",
     time="e.g. 20:30, 8pm, 8:30pm",
+    formation="Optional formation to show on the post",
     title="Optional title (default: Pro Clubs Session)",
     timezone="Override your saved timezone (e.g. Europe/London)",
     reminder="How to remind players before kickoff (default: ping in channel)",
@@ -352,9 +287,9 @@ async def session_autocomplete(interaction: discord.Interaction, current: str):
 @app_commands.autocomplete(timezone=tz_autocomplete)
 async def create(
     interaction: discord.Interaction,
-    formation: app_commands.Choice[str],
     date: str,
     time: str,
+    formation: Optional[app_commands.Choice[str]] = None,
     title: str = "Pro Clubs Session",
     timezone: Optional[str] = None,
     reminder: Optional[app_commands.Choice[str]] = None,
@@ -378,11 +313,11 @@ async def create(
 
     await interaction.response.defer()
     sid = db.create_session(
-        interaction.guild_id, interaction.channel_id, interaction.user.id, title[:100], formation.value, ts,
+        interaction.guild_id, interaction.channel_id, interaction.user.id, title[:100], formation.value if formation else "", ts,
         reminder.value if reminder else "channel",
     )
     session = db.get_session(sid)
-    embed, file = await build_message(session)
+    embed = build_message(session)
     role_id = 0
     if not SESSION_PING_OFF:
         if SESSION_PING_ROLE_ID:
@@ -396,13 +331,13 @@ async def create(
     if role_id:
         ping_text = (
             f"📣 <@&{role_id}> A new session has been set up by {interaction.user.mention}: "
-            f"**{session['title']}** on <t:{ts}:F> (<t:{ts}:R>). Pick your position below!"
+            f"**{session['title']}** on <t:{ts}:F> (<t:{ts}:R>). RSVP below: Yes, Maybe or No!"
         )
         allowed = discord.AllowedMentions(everyone=False, roles=[discord.Object(id=role_id)], users=False)
     else:
         ping_text, allowed = None, discord.AllowedMentions.none()
     msg = await interaction.followup.send(
-        content=ping_text, embed=embed, file=file, view=SessionView(sid), wait=True,
+        content=ping_text, embed=embed, view=SessionView(sid), wait=True,
         allowed_mentions=allowed,
     )
     db.set_message(sid, msg.id)
@@ -442,7 +377,7 @@ async def cancel(interaction: discord.Interaction, session_id: int):
 @session_group.command(name="edit", description="Change a game's formation, time, title or reminder")
 @app_commands.describe(
     session_id="Which game to edit",
-    formation="New formation (players in positions that don't exist move to the bench)",
+    formation="New formation to show on the post",
     date="New date: YYYY-MM-DD, DD/MM, today, tomorrow or a weekday (keeps the current date if empty)",
     time="New time, e.g. 20:30 or 8pm (keeps the current time if empty)",
     title="New title",
@@ -499,10 +434,9 @@ async def edit(
         changes["remind_mode"] = reminder.value
 
     await interaction.response.defer(ephemeral=True)
-    moved = []
     formation_changed = bool(formation and formation.value != session["formation"])
     if formation_changed:
-        moved = db.change_formation(session_id, formation.value, [s.key for s in slots_for(formation.value)])
+        changes["formation"] = formation.value
     if changes:
         db.update_session(session_id, **changes)
     await refresh_message(interaction.client, session_id)
@@ -511,13 +445,9 @@ async def edit(
     parts, ping = [], set()
     if time_changed:
         parts.append(f"🕒 New time: <t:{new_ts}:F> (<t:{new_ts}:R>)")
-        ping |= {r["user_id"] for r in db.rsvps(session_id) if r["status"] in ("in", "sub")}
+        ping |= {r["user_id"] for r in db.rsvps(session_id) if r["status"] in ("yes", "maybe")}
     if formation_changed:
-        line = f"📋 Formation is now **{formation.value}**."
-        if moved:
-            line += " Moved to the bench, please pick a new position: " + ", ".join(f"<@{u}>" for u, _ in moved)
-            ping |= {u for u, _ in moved}
-        parts.append(line)
+        parts.append(f"📋 Formation is now **{formation.value}**.")
     if parts:
         latest = db.get_session(session_id)
         try:
@@ -532,8 +462,6 @@ async def edit(
         except (discord.NotFound, discord.Forbidden):
             pass
     summary = "Updated."
-    if moved:
-        summary += f" {len(moved)} player(s) moved to the bench because their position isn't in {formation.value}."
     await interaction.followup.send(summary, ephemeral=True)
 
 
@@ -558,9 +486,10 @@ async def list_sessions(interaction: discord.Interaction):
         return await interaction.response.send_message("No upcoming sessions.", ephemeral=True)
     lines = []
     for s in rows[:15]:
-        filled = sum(1 for r in db.rsvps(s["id"]) if r["status"] == "in")
+        rs = db.rsvps(s["id"])
+        n = {k: sum(1 for r in rs if r["status"] == k) for k in ("yes", "maybe", "no")}
         link = f"https://discord.com/channels/{s['guild_id']}/{s['channel_id']}/{s['message_id']}"
-        lines.append(f"**#{s['id']}** [{s['title']}]({link}) · {s['formation']} · <t:{s['start_ts']}:f> · {filled}/11")
+        lines.append(f"**#{s['id']}** [{s['title']}]({link}) · <t:{s['start_ts']}:f> · ✅ {n['yes']} ❓ {n['maybe']} ❌ {n['no']}")
     await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
 

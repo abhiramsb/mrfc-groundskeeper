@@ -25,13 +25,11 @@ CREATE TABLE IF NOT EXISTS rsvps (
     session_id  INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     user_id     INTEGER NOT NULL,
     name        TEXT NOT NULL,
-    status      TEXT NOT NULL,                  -- in | sub | out
-    slot        TEXT,                           -- slot key when status = 'in'
+    status      TEXT NOT NULL,                  -- yes | maybe | no
+    slot        TEXT,                           -- legacy (positions were removed), always NULL
     avatar_url  TEXT,
     PRIMARY KEY (session_id, user_id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS one_player_per_slot
-    ON rsvps(session_id, slot) WHERE status = 'in';
 CREATE TABLE IF NOT EXISTS user_tz (
     user_id INTEGER PRIMARY KEY,
     tz      TEXT NOT NULL
@@ -54,6 +52,11 @@ class DB:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(rsvps)")}
             if "avatar_url" not in cols:  # migrate DBs created before avatars
                 c.execute("ALTER TABLE rsvps ADD COLUMN avatar_url TEXT")
+            # migrate from position-based RSVPs (in/sub/out) to Yes/Maybe/No
+            c.execute("DROP INDEX IF EXISTS one_player_per_slot")
+            c.execute("UPDATE rsvps SET status='yes', slot=NULL WHERE status='in'")
+            c.execute("UPDATE rsvps SET status='maybe', slot=NULL WHERE status='sub'")
+            c.execute("UPDATE rsvps SET status='no', slot=NULL WHERE status='out'")
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
@@ -89,31 +92,13 @@ class DB:
             c.execute("UPDATE sessions SET status=? WHERE id=?", (status, session_id))
 
     def update_session(self, session_id: int, **fields) -> None:
-        allowed = {"title", "start_ts", "remind_mode", "reminded"}
+        allowed = {"title", "formation", "start_ts", "remind_mode", "reminded"}
         fields = {k: v for k, v in fields.items() if k in allowed}
         if not fields:
             return
         sets = ", ".join(f"{k}=?" for k in fields)
         with self._tx() as c:
             c.execute(f"UPDATE sessions SET {sets} WHERE id=?", (*fields.values(), session_id))
-
-    def change_formation(self, session_id: int, formation: str, valid_keys: list[str]):
-        """Switch formation. Players whose position doesn't exist in the new formation
-        move to the bench. Returns [(user_id, name), ...] of the players who were moved."""
-        moved = []
-        with self._tx() as c:
-            rows = c.execute(
-                "SELECT user_id, name, slot FROM rsvps WHERE session_id=? AND status='in'", (session_id,)
-            ).fetchall()
-            for r in rows:
-                if r["slot"] not in valid_keys:
-                    c.execute(
-                        "UPDATE rsvps SET status='sub', slot=NULL WHERE session_id=? AND user_id=?",
-                        (session_id, r["user_id"]),
-                    )
-                    moved.append((r["user_id"], r["name"]))
-            c.execute("UPDATE sessions SET formation=? WHERE id=?", (formation, session_id))
-        return moved
 
     def mark_reminded(self, session_id: int) -> None:
         with self._tx() as c:
@@ -129,24 +114,8 @@ class DB:
             return c.execute(q + " ORDER BY start_ts", args).fetchall()
 
     # ---- rsvps ----------------------------------------------------------
-    def claim_slot(self, session_id: int, user_id: int, name: str, slot: str, avatar_url: str | None = None) -> str | None:
-        """Returns None on success, or the name of the player holding the slot."""
-        with self._tx() as c:
-            row = c.execute(
-                "SELECT user_id, name FROM rsvps WHERE session_id=? AND slot=? AND status='in'",
-                (session_id, slot),
-            ).fetchone()
-            if row and row["user_id"] != user_id:
-                return row["name"]
-            c.execute(
-                "INSERT INTO rsvps(session_id,user_id,name,status,slot,avatar_url) VALUES (?,?,?,'in',?,?)"
-                " ON CONFLICT(session_id,user_id) DO UPDATE SET name=excluded.name,"
-                " status='in', slot=excluded.slot, avatar_url=excluded.avatar_url",
-                (session_id, user_id, name, slot, avatar_url),
-            )
-            return None
-
     def set_status_for_user(self, session_id: int, user_id: int, name: str, status: str) -> None:
+        """status: yes | maybe | no"""
         with self._tx() as c:
             c.execute(
                 "INSERT INTO rsvps(session_id,user_id,name,status,slot) VALUES (?,?,?,?,NULL)"
@@ -158,13 +127,6 @@ class DB:
     def clear_user(self, session_id: int, user_id: int) -> None:
         with self._tx() as c:
             c.execute("DELETE FROM rsvps WHERE session_id=? AND user_id=?", (session_id, user_id))
-
-    def remove_slot(self, session_id: int, slot: str) -> bool:
-        with self._tx() as c:
-            cur = c.execute(
-                "DELETE FROM rsvps WHERE session_id=? AND slot=? AND status='in'", (session_id, slot)
-            )
-            return cur.rowcount > 0
 
     def rsvps(self, session_id: int):
         with self._tx() as c:

@@ -1,8 +1,9 @@
 # MRFC_GroundsKeeper (pro-clubs-bot)
 
 Discord bot that schedules MRFC Academy EA FC Pro Clubs sessions. A Captain creates a session with a
-formation and time, players RSVP for positions from a dropdown, and the bot renders a pitch image with
-their avatars and sends reminders before kickoff.
+date and time (formation optional), players RSVP **Yes / Maybe / No** with buttons, the post shows three
+clear columns of who said what, and the bot sends reminders to Yes and Maybe players before kickoff.
+There are no position picks: positions are sorted out in the lobby.
 
 ## Commands
 `/game create`, `/game edit`, `/game cancel`, `/game kick`, `/game list`, `/timezone`, `/club` (shows new joinees how to find and join the club in game; only visible to the person who runs it).
@@ -23,5 +24,5 @@ their avatars and sends reminders before kickoff.
 | `DB_PATH` | default `proclubs.db` |
 | `DEV_GUILD_ID` | optional: instant command sync to one server while testing |
 
-Bot permissions needed in `#mrfc-sessions`: View Channel, Send Messages, Embed Links, Attach Files,
+Bot permissions needed in `#mrfc-sessions`: View Channel, Send Messages, Embed Links,
 Read Message History.
