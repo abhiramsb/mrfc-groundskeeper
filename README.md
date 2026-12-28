@@ -17,6 +17,7 @@ There are no position picks: positions are sorted out in the lobby.
 | `SESSION_PING_ROLE_NAME` | optional: role pinged when a session is created. Default `Football Club` |
 | `SESSION_PING_ROLE_ID` | optional: role ID, overrides the name lookup. `none` turns the session ping off |
 | `CLUB_NAME` | optional: in-game club name shown by `/club`, default `MRFC Academy` |
+| `CLUB_ALSO` | optional: second club name shown by `/club`, default `Millennial UTD` |
 | `CLUB_LANGUAGE` | optional: language shown by `/club`, default `English only` |
 | `CLUB_REGION` | optional: matchmaking region shown by `/club`, default `Southern Asia 1` |
 | `CLUB_EXTRA` | optional: extra note shown at the bottom of `/club` (e.g. platform) |

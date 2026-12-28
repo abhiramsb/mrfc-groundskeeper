@@ -30,6 +30,7 @@ REMIND_MINUTES = int(os.getenv("REMIND_MINUTES", "15"))
 CAPTAIN_ROLE_ID = int(os.getenv("CAPTAIN_ROLE_ID", "0") or 0)        # role allowed to create/manage sessions
 SESSIONS_CHANNEL_ID = int(os.getenv("SESSIONS_CHANNEL_ID", "0") or 0)  # only channel where /game create works
 CLUB_NAME = os.getenv("CLUB_NAME", "MRFC Academy")          # exact in-game club name
+CLUB_ALSO = os.getenv("CLUB_ALSO", "Millennial UTD")       # our second club, "" to hide
 CLUB_LANGUAGE = os.getenv("CLUB_LANGUAGE", "English only")
 CLUB_REGION = os.getenv("CLUB_REGION", "Southern Asia 1")   # matchmaking region
 CLUB_EXTRA = os.getenv("CLUB_EXTRA", "").strip()            # optional extra line for /club (e.g. platform note)
@@ -509,7 +510,8 @@ async def club_cmd(interaction: discord.Interaction):
         title=f"Find {CLUB_NAME} in EA FC",
         description=f"Club name to search for: **{CLUB_NAME}**\n"
                     f"Language: **{CLUB_LANGUAGE}**\n"
-                    f"Matchmaking Region: **{CLUB_REGION}**",
+                    f"Matchmaking Region: **{CLUB_REGION}**"
+                    + (f"\nWe also play as **{CLUB_ALSO}**." if CLUB_ALSO else ""),
         color=0x2ECC71,
     )
     embed.add_field(
