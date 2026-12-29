@@ -506,12 +506,12 @@ async def timezone_cmd(interaction: discord.Interaction, timezone: str):
 
 @bot.tree.command(name="club", description="How to find and join our club in EA FC Pro Clubs")
 async def club_cmd(interaction: discord.Interaction):
+    names = [n for n in (CLUB_ALSO, CLUB_NAME) if n]   # Millennial UTD is listed first
     embed = discord.Embed(
-        title=f"Find {CLUB_NAME} in EA FC",
-        description=f"Club name to search for: **{CLUB_NAME}**\n"
+        title=f"Find {' and '.join(names)} in EA FC",
+        description=f"Our clubs: {', then '.join(f'**{n}**' for n in names)}\n"
                     f"Language: **{CLUB_LANGUAGE}**\n"
-                    f"Matchmaking Region: **{CLUB_REGION}**"
-                    + (f"\nWe also play as **{CLUB_ALSO}**." if CLUB_ALSO else ""),
+                    f"Matchmaking Region: **{CLUB_REGION}**",
         color=0x2ECC71,
     )
     embed.add_field(
@@ -521,7 +521,7 @@ async def club_cmd(interaction: discord.Interaction):
     )
     embed.add_field(
         name="2. Search by name",
-        value=f"Search for **{CLUB_NAME}** (type it exactly). If several clubs show up, "
+        value=f"Search for {' or '.join(f'**{n}**' for n in names)} (type it exactly). If several clubs show up, "
               "pick the one with our crest. Don't see it? Check that you searched on the same platform as us "
               "and clear any filters.",
         inline=False,
